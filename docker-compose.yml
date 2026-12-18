@@ -1,0 +1,82 @@
+name: helpdesk
+
+# Спільні налаштування для трьох сервісів на одному образі.
+x-app: &app
+  build: .
+  image: helpdesk-app:local
+  env_file: .env
+  environment:
+    # Хост "db" — це ім'я сервісу, його резолвить DNS мережі backend.
+    DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+  restart: unless-stopped
+
+services:
+  db:
+    # PostgreSQL 16 з уже зібраним pgvector: знадобиться на етапі 5 (RAG).
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      # $$ — екранування: змінні розгорне shell у контейнері, а не Compose.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # Одноразовий сервіс: накочує міграції і завершується з кодом 0.
+  migrate:
+    <<: *app
+    command: ["python", "-m", "app.migrate"]
+    networks: [backend]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    ports:
+      - "127.0.0.1:8000:8000"   # лише з цього комп'ютера, не з локальної мережі
+    networks: [backend, frontend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  bot:
+    <<: *app
+    command: ["python", "-m", "app.bot.main"]
+    networks: [backend, frontend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.bot.healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+networks:
+  # internal: true — без виходу в інтернет. Тут живе БД, і до неї
+  # дістаються лише сервіси, підключені до цієї мережі.
+  backend:
+    internal: true
+  # Звичайна bridge-мережа: через неї бот ходить до api.telegram.org,
+  # а порт API публікується на хост.
+  frontend: {}
+
+volumes:
+  pgdata:
