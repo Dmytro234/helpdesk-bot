@@ -1,0 +1,10 @@
+# Несекретні налаштування. Секрети (пароль, токен, ключ API) живуть у Secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: helpdesk-config
+  namespace: helpdesk
+data:
+  POSTGRES_DB: helpdesk
+  POSTGRES_USER: helpdesk
+  LOG_LEVEL: INFO

@@ -1,0 +1,90 @@
+# Telegram-бот. Service не потрібен: бот сам ходить до Telegram (long polling),
+# а до нього ніхто не підключається.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bot
+  namespace: helpdesk
+  labels:
+    app.kubernetes.io/name: bot
+    app.kubernetes.io/part-of: helpdesk
+    app.kubernetes.io/component: app
+spec:
+  # Рівно одна копія: Telegram віддає оновлення лише одному getUpdates на токен,
+  # друга копія отримала б помилку Conflict.
+  replicas: 1
+  # Recreate замість RollingUpdate: старий под зупиняється ДО старту нового,
+  # тож навіть під час оновлення не буде двох ботів одночасно.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bot
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bot
+        app.kubernetes.io/part-of: helpdesk
+        app.kubernetes.io/component: app
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Бот теж запускає міграції: так він не впаде на порожній БД, якщо
+        # стартує раніше за API. Advisory lock робить це безпечним.
+        - name: migrate
+          image: helpdesk-app:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.migrate"]
+          # Усі ключі ConfigMap і Secret стають змінними середовища.
+          envFrom:
+            - configMapRef: { name: helpdesk-config }
+            - secretRef: { name: helpdesk-secrets }
+          env:
+            # $(VAR) підставляє вже оголошені змінні, зокрема з envFrom.
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { memory: 128Mi }
+      containers:
+        - name: bot
+          image: helpdesk-app:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.bot.main"]
+          # Усі ключі ConfigMap і Secret стають змінними середовища.
+          envFrom:
+            - configMapRef: { name: helpdesk-config }
+            - secretRef: { name: helpdesk-secrets }
+          env:
+            # $(VAR) підставляє вже оголошені змінні, зокрема з envFrom.
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - name: tmp            # файлова система read-only, а heartbeat пишеться в /tmp
+              mountPath: /tmp
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits:   { memory: 256Mi }
+          # Той самий heartbeat-файл, що й у Compose: бот оновлює його кожні 15 с,
+          # поки бачить БД. Перевірка падає, якщо файлу понад 60 с.
+          livenessProbe:
+            exec:
+              command: ["python", "-m", "app.bot.healthcheck"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 10Mi

@@ -1,0 +1,103 @@
+# HTTP API: Deployment на 2 репліки + Service (ClusterIP).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: helpdesk
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: helpdesk
+    app.kubernetes.io/component: app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # під час оновлення завжди лишається хоча б стільки ж готових подів
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        app.kubernetes.io/part-of: helpdesk
+        app.kubernetes.io/component: app   # за цією міткою NetworkPolicy пускає до БД
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001                   # той самий UID, що в Dockerfile
+        seccompProfile: { type: RuntimeDefault }
+      # Міграції перед стартом. Дві репліки запустять їх одночасно, але
+      # advisory lock у app/migrate.py пропустить лише одну, друга побачить,
+      # що все вже застосовано. У Helm це стане окремим Job-хуком.
+      initContainers:
+        - name: migrate
+          image: helpdesk-app:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.migrate"]
+          # Усі ключі ConfigMap і Secret стають змінними середовища.
+          envFrom:
+            - configMapRef: { name: helpdesk-config }
+            - secretRef: { name: helpdesk-secrets }
+          env:
+            # $(VAR) підставляє вже оголошені змінні, зокрема з envFrom.
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { memory: 128Mi }
+      containers:
+        - name: api
+          image: helpdesk-app:0.1.0
+          imagePullPolicy: IfNotPresent    # образ імпортований у k3d, з інтернету не тягнемо
+          ports:
+            - name: http
+              containerPort: 8000
+          # Усі ключі ConfigMap і Secret стають змінними середовища.
+          envFrom:
+            - configMapRef: { name: helpdesk-config }
+            - secretRef: { name: helpdesk-secrets }
+          env:
+            # $(VAR) підставляє вже оголошені змінні, зокрема з envFrom.
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/$(POSTGRES_DB)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits:   { memory: 256Mi }
+          # readiness: под отримує трафік, лише коли бачить БД.
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+          # liveness: процес живий. БД тут не перевіряємо: якщо впаде PostgreSQL,
+          # рестарт API нічого не виправить, лише створить лавину перезапусків.
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: helpdesk
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: helpdesk
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

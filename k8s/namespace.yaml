@@ -1,0 +1,6 @@
+# Окремий namespace: усе, що стосується застосунку, видаляється однією командою
+# (kubectl delete namespace helpdesk), а імена не конфліктують з іншими проєктами.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: helpdesk

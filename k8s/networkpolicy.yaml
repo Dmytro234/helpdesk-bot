@@ -1,0 +1,25 @@
+# Аналог мережі backend з Compose: до PostgreSQL можуть підключатися лише
+# поди застосунку (API, бот і їхні initContainers з міграціями).
+# Будь-який інший под у кластері отримає відмову на порту 5432.
+#
+# NetworkPolicy працює, лише якщо CNI її підтримує. У k3s це забезпечує
+# вбудований kube-router; у kind з мережею за замовчуванням політика ігнорується.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-allow-app-only
+  namespace: helpdesk
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: helpdesk
+              app.kubernetes.io/component: app
+      ports:
+        - port: 5432
+          protocol: TCP

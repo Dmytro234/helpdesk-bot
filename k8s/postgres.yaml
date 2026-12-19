@@ -1,0 +1,100 @@
+# PostgreSQL як StatefulSet.
+#
+# Чому не Deployment:
+# - стабільне ім'я поду (postgres-0) і DNS-запис postgres-0.postgres;
+# - volumeClaimTemplates створює окремий PVC для кожної репліки, і він
+#   переживає видалення поду: под пересоздається і підключає той самий диск;
+# - поди стартують і зупиняються по черзі, а не всі разом.
+
+# Headless Service (clusterIP: None): не балансує трафік, а лише дає DNS-імена
+# подам StatefulSet. Ім'я "postgres" резолвиться в IP поду postgres-0,
+# тому застосунок підключається до хоста "postgres", як і в Compose.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: helpdesk
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: helpdesk
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: helpdesk
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: helpdesk
+spec:
+  serviceName: postgres       # той самий headless Service, що вище
+  replicas: 1                 # реплікація PostgreSQL — окрема велика тема, тут один інстанс
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/part-of: helpdesk
+    spec:
+      terminationGracePeriodSeconds: 60   # дати PostgreSQL коректно записати дані перед зупинкою
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg16
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef: { name: helpdesk-config, key: POSTGRES_DB }
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef: { name: helpdesk-config, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: helpdesk-secrets, key: POSTGRES_PASSWORD }
+            # Дані в підпапці: корінь тому може містити lost+found,
+            # і тоді initdb відмовиться працювати з "непорожньою" папкою.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits:   { memory: 512Mi }   # CPU без ліміту: тротлінг БД гірший за конкуренцію за CPU
+          # startupProbe дає час на перший initdb; поки він не пройшов, інші проби не запускаються.
+          startupProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+            failureThreshold: 30          # до 150 с на старт
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 20
+            failureThreshold: 6           # БД під навантаженням не вбиваємо через одну повільну відповідь
+  # Для кожної репліки створиться PVC з іменем data-postgres-0.
+  # У k3s за замовчуванням працює StorageClass local-path: том — це папка на ноді.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi

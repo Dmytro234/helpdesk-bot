@@ -1,0 +1,13 @@
+# Список маніфестів для `kubectl apply -k k8s/`.
+# Тут лише перелік файлів, без генераторів і патчів: усі маніфести написані руками.
+# secret.example.yaml сюди навмисно не входить: Secret створюється окремо.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - postgres.yaml
+  - networkpolicy.yaml
+  - api.yaml
+  - bot.yaml
+  - ingress.yaml

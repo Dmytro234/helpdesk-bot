@@ -7,7 +7,7 @@ Telegram-бот підтримки з невеликим API для операт
 |---|---|---|
 | 1 | Бот + API на Python, схема і звіти на чистому SQL | ✅ |
 | 2 | Docker Compose: volumes, мережі, healthchecks, env | ✅ |
-| 3 | Kubernetes (kind/k3d): маніфести руками → Helm, PostgreSQL як StatefulSet | ⏳ |
+| 3 | Kubernetes (k3d): маніфести руками → Helm, PostgreSQL як StatefulSet | 🚧 маніфести готові, Helm далі |
 | 4 | GitHub Actions + ArgoCD | ⏳ |
 | 5 | Ollama у кластері + pgvector (RAG) | ⏳ |
 | 6 | Prometheus, Grafana, Loki, алерти в Telegram | ⏳ |
@@ -24,6 +24,7 @@ app/
 db/
   migrations/001_init.sql   схема: users, tickets, messages
   queries/reports.sql       звітні запити
+k8s/                   маніфести Kubernetes, написані руками (етап 3)
 Dockerfile, docker-compose.yml
 ```
 
@@ -123,3 +124,63 @@ EXECUTE tpw(8);
 Бот працює через long polling і HTTP-порту не має. Тому healthcheck перевіряє
 heartbeat-файл, який бот оновлює кожні 15 с, поки бачить БД. Той самий механізм
 підійде для `livenessProbe` у k8s.
+
+## Етап 3: Kubernetes (k3d), маніфести руками
+
+| Файл | Що всередині |
+|---|---|
+| `k8s/namespace.yaml` | namespace `helpdesk` |
+| `k8s/configmap.yaml` | несекретні налаштування |
+| `k8s/secret.example.yaml` | шаблон Secret (справжній у git не потрапляє) |
+| `k8s/postgres.yaml` | headless Service + StatefulSet з PVC (`volumeClaimTemplates`) |
+| `k8s/networkpolicy.yaml` | до PostgreSQL пускає лише поди застосунку, як мережа `backend` у Compose |
+| `k8s/api.yaml` | Deployment на 2 репліки + Service; міграції в initContainer |
+| `k8s/bot.yaml` | Deployment на 1 репліку зі стратегією `Recreate`, щоб не було двох ботів одночасно |
+| `k8s/ingress.yaml` | Ingress через Traefik (вбудований у k3s) |
+| `k8s/kustomization.yaml` | лише перелік файлів для `kubectl apply -k` |
+
+Кожен контейнер має requests/limits, проби і `securityContext`: не root, read-only файлова система, без capabilities.
+
+### Запуск
+
+```bash
+# 0. Compose-версію зупинити: два боти з одним токеном конфліктують
+docker compose down
+
+# 1. Кластер: 1 server + 1 agent, порт 8080 на хості -> Traefik
+k3d cluster create helpdesk -p "8080:80@loadbalancer" --agents 1
+kubectl get nodes
+
+# 2. Образ: зібрати і завантажити прямо в ноди кластера (без реєстру)
+docker build -t helpdesk-app:0.1.0 .
+k3d image import helpdesk-app:0.1.0 -c helpdesk
+
+# 3. Namespace, потім Secret з .env
+kubectl apply -f k8s/namespace.yaml
+kubectl create secret generic helpdesk-secrets -n helpdesk --from-env-file=.env
+
+# 4. Решта маніфестів
+kubectl apply -k k8s/
+kubectl get pods -n helpdesk -w      # чекати, поки всі Running і READY 1/1
+```
+
+Перевірка:
+
+```bash
+curl http://helpdesk.localhost:8080/readyz
+curl -H "X-API-Key: $(grep ^API_KEY .env | cut -d= -f2)" http://helpdesk.localhost:8080/reports/summary
+```
+
+### Що варто спробувати руками
+
+```bash
+kubectl delete pod -n helpdesk postgres-0          # под пересоздасться і підключить той самий PVC: дані на місці
+kubectl get pvc -n helpdesk                        # data-postgres-0, Bound
+kubectl scale deploy/api -n helpdesk --replicas=3  # Service розподіляє запити між подами
+kubectl logs -n helpdesk deploy/api -c migrate     # лог міграцій з initContainer
+kubectl run -n helpdesk tmp --rm -it --image=postgres:16 -- psql -h postgres -U helpdesk
+                                                   # NetworkPolicy: з'єднання не пройде, бо цей под не з застосунку
+```
+
+Нова версія образу: зібрати з новим тегом (`0.1.1`), зробити `k3d image import`
+і змінити тег у `api.yaml` і `bot.yaml`. На етапі 4 це робитимуть GitHub Actions і ArgoCD.
