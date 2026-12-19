@@ -147,8 +147,9 @@ heartbeat-файл, який бот оновлює кожні 15 с, поки б
 # 0. Compose-версію зупинити: два боти з одним токеном конфліктують
 docker compose down
 
-# 1. Кластер: 1 server + 1 agent, порт 8080 на хості -> Traefik
-k3d cluster create helpdesk -p "8080:80@loadbalancer" --agents 1
+# 1. Кластер: 1 server + 1 agent, порт 8088 на хості -> Traefik
+#    (порт має бути вільним: перевірити можна командою ss -ltn 'sport = :8088')
+k3d cluster create helpdesk -p "8088:80@loadbalancer" --agents 1
 kubectl get nodes
 
 # 2. Образ: зібрати і завантажити прямо в ноди кластера (без реєстру)
@@ -167,8 +168,8 @@ kubectl get pods -n helpdesk -w      # чекати, поки всі Running і 
 Перевірка:
 
 ```bash
-curl http://helpdesk.localhost:8080/readyz
-curl -H "X-API-Key: $(grep ^API_KEY .env | cut -d= -f2)" http://helpdesk.localhost:8080/reports/summary
+curl http://helpdesk.localhost:8088/readyz
+curl -H "X-API-Key: $(grep ^API_KEY .env | cut -d= -f2)" http://helpdesk.localhost:8088/reports/summary
 ```
 
 ### Що варто спробувати руками

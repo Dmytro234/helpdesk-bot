@@ -1,8 +1,8 @@
 # Ingress: HTTP-маршрут ззовні кластера до Service api.
-# У k3s уже працює Ingress-контролер Traefik. Порт 8080 на хості проброшено
-# до нього при створенні кластера (-p "8080:80@loadbalancer").
+# У k3s уже працює Ingress-контролер Traefik. Порт 8088 на хості проброшено
+# до нього при створенні кластера (-p "8088:80@loadbalancer").
 #
-# Перевірка: curl http://helpdesk.localhost:8080/readyz
+# Перевірка: curl http://helpdesk.localhost:8088/readyz
 # (*.localhost резолвиться в 127.0.0.1 без правок /etc/hosts).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
